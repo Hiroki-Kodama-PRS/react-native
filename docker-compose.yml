@@ -1,0 +1,115 @@
+version: '3.8'
+
+services:
+  # PostgreSQL データベース
+  postgres:
+    image: postgres:15
+    container_name: ointment-postgres
+    environment:
+      POSTGRES_DB: ointment_management
+      POSTGRES_USER: ointment_user
+      POSTGRES_PASSWORD: secure_password_123
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+    networks:
+      - ointment-network
+    restart: unless-stopped
+
+  # Redis キャッシュ・セッション管理
+  redis:
+    image: redis:7-alpine
+    container_name: ointment-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - ointment-network
+    restart: unless-stopped
+    command: redis-server --requirepass redis_password_123
+
+  # バックエンドAPI
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: ointment-backend
+    ports:
+      - "3000:3000"
+      - "9229:9229"  # デバッグポート
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgres://ointment_user:secure_password_123@postgres:5432/ointment_management
+      REDIS_URL: redis://:redis_password_123@redis:6379
+      JWT_SECRET: super_secret_jwt_key_change_in_production
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      AWS_REGION: ap-northeast-1
+      S3_BUCKET: ointment-management-files
+    volumes:
+      - ./backend/src:/app/src
+      - ./backend/package.json:/app/package.json
+      - /app/node_modules
+    networks:
+      - ointment-network
+    depends_on:
+      - postgres
+      - redis
+    restart: unless-stopped
+
+  # NGINX リバースプロキシ
+  nginx:
+    image: nginx:alpine
+    container_name: ointment-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deployment/nginx.conf:/etc/nginx/nginx.conf
+      - ./deployment/ssl:/etc/nginx/ssl
+    networks:
+      - ointment-network
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  # 監視・メトリクス (Prometheus)
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: ointment-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./deployment/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    networks:
+      - ointment-network
+    restart: unless-stopped
+
+  # 可視化 (Grafana)
+  grafana:
+    image: grafana/grafana:latest
+    container_name: ointment-grafana
+    ports:
+      - "3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin123
+    volumes:
+      - grafana_data:/var/lib/grafana
+    networks:
+      - ointment-network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  ointment-network:
+    driver: bridge
